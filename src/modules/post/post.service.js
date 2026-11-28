@@ -213,6 +213,109 @@ const canViewerAccessPost = (viewerId, post, friendIdSet) => {
   return false;
 };
 
+const ALLOWED_MODERATION_DECISIONS = ['APPROVED', 'FLAGGED_FOR_REVIEW', 'REJECTED'];
+
+const buildAiModerationRecord = (moderation) => {
+  const rawDecision = String(moderation?.decision || 'APPROVED').toUpperCase();
+  const decision = ALLOWED_MODERATION_DECISIONS.includes(rawDecision) ? rawDecision : 'APPROVED';
+  const rawScore = Number(moderation?.safetyScore);
+  const safetyScore = Number.isFinite(rawScore) ? Math.min(Math.max(rawScore, 0), 1) : 1.0;
+
+  return {
+    decision,
+    safetyScore,
+    violationCategories: Array.isArray(moderation?.violationCategories)
+      ? moderation.violationCategories.map((c) => String(c))
+      : [],
+    toxicKeywordsFound: Array.isArray(moderation?.toxicKeywordsFound)
+      ? moderation.toxicKeywordsFound.map((k) => String(k))
+      : [],
+    reasons: Array.isArray(moderation?.reasons)
+      ? moderation.reasons.map((r) => String(r))
+      : [],
+    reviewedByModerator: false,
+    reviewedAt: null,
+    reviewedBy: null,
+  };
+};
+
+const emitAdminPostEvent = async ({ userId, post, isImagePost = false, isUpdate = false }) => {
+  try {
+    const authorUser = await User.findById(userId).select('fullName username avatar firstName lastName');
+    const authorName =
+      authorUser?.fullName ||
+      `${authorUser?.firstName || ''} ${authorUser?.lastName || ''}`.trim() ||
+      authorUser?.username ||
+      'Người dùng';
+
+    const aiModeration = post.aiModeration || buildAiModerationRecord();
+    const isFlagged = aiModeration.decision === 'FLAGGED_FOR_REVIEW';
+    const contentPreview = (post.content || '').slice(0, 60);
+
+    if (isFlagged) {
+      const scorePercent = Math.round((aiModeration.safetyScore ?? 0) * 100);
+      const reasonText = aiModeration.reasons?.[0] || 'Nội dung có dấu hiệu nhạy cảm cần xem xét.';
+      emitAdminNotification({
+        type: 'post_flagged',
+        title: 'AI gắn cờ cảnh báo bài viết',
+        message: `${authorName} vừa ${isUpdate ? 'cập nhật' : 'đăng'} bài viết bị AI gắn cờ (Điểm an toàn: ${scorePercent}%). Lý do: ${reasonText}`,
+        actor: {
+          id: userId,
+          name: authorName,
+          avatar: authorUser?.avatar || null,
+        },
+        targetId: String(post._id),
+        targetType: 'Post',
+        link: 'posts',
+        metadata: {
+          safetyScore: aiModeration.safetyScore,
+          violationCategories: aiModeration.violationCategories,
+          reasons: aiModeration.reasons,
+        },
+      });
+      emitStatsUpdate('post:flagged', {
+        postId: String(post._id),
+      });
+    } else if (!isUpdate) {
+      emitAdminNotification({
+        type: 'post_created',
+        title: 'Bài viết mới được đăng',
+        message: isImagePost
+          ? `${authorName} vừa đăng một bài viết hình ảnh mới.`
+          : `${authorName} vừa đăng một bài viết trạng thái: "${contentPreview}"`,
+        actor: {
+          id: userId,
+          name: authorName,
+          avatar: authorUser?.avatar || null,
+        },
+        targetId: String(post._id),
+        targetType: 'Post',
+        link: 'posts',
+      });
+    }
+
+    if (!isUpdate) {
+      emitToAdmin('admin:post_created', {
+        post: {
+          id: String(post._id),
+          author: authorName,
+          username: authorUser?.username || '',
+          content: post.content || '',
+          images: post.images || [],
+          createdAt: post.createdAt,
+          likes: 0,
+          comments: 0,
+          interactions: 0,
+          isDeleted: false,
+          aiModeration,
+        },
+      });
+    }
+  } catch (adminEmitErr) {
+    console.error('Realtime emit post event error:', adminEmitErr);
+  }
+};
+
 class PostService {
   static async getViewerAndPostWithAccess(viewerId, postId) {
     if (!mongoose.Types.ObjectId.isValid(viewerId) || !mongoose.Types.ObjectId.isValid(postId)) {
@@ -436,6 +539,7 @@ class PostService {
         location: locationResult.location,
         visibility,
         postType,
+        aiModeration: buildAiModerationRecord(moderation),
       });
 
       emitStatsUpdate('post:created', {
@@ -444,41 +548,7 @@ class PostService {
       });
 
       // Realtime notification & moderation sync to Admin
-      try {
-        const authorUser = await User.findById(userId).select('fullName username avatar firstName lastName');
-        const authorName = authorUser?.fullName || `${authorUser?.firstName || ''} ${authorUser?.lastName || ''}`.trim() || authorUser?.username || 'Người dùng';
-
-        emitAdminNotification({
-          type: 'post_created',
-          title: 'Bài viết mới được đăng',
-          message: `${authorName} vừa đăng một bài viết hình ảnh mới.`,
-          actor: {
-            id: userId,
-            name: authorName,
-            avatar: authorUser?.avatar || null,
-          },
-          targetId: String(post._id),
-          targetType: 'Post',
-          link: 'posts',
-        });
-
-        emitToAdmin('admin:post_created', {
-          post: {
-            id: String(post._id),
-            author: authorName,
-            username: authorUser?.username || '',
-            content: post.content || '',
-            images: post.images || [],
-            createdAt: post.createdAt,
-            likes: 0,
-            comments: 0,
-            interactions: 0,
-            isDeleted: false,
-          },
-        });
-      } catch (adminEmitErr) {
-        console.error('Realtime emit post_created error:', adminEmitErr);
-      }
+      await emitAdminPostEvent({ userId, post, isImagePost: true });
 
       return {
         success: true,
@@ -754,6 +824,7 @@ class PostService {
         location: locationResult.location,
         visibility,
         postType: 'status',
+        aiModeration: buildAiModerationRecord(moderation),
       });
 
       emitStatsUpdate('post:created', {
@@ -762,41 +833,7 @@ class PostService {
       });
 
       // Realtime notification & moderation sync to Admin
-      try {
-        const authorUser = await User.findById(userId).select('fullName username avatar firstName lastName');
-        const authorName = authorUser?.fullName || `${authorUser?.firstName || ''} ${authorUser?.lastName || ''}`.trim() || authorUser?.username || 'Người dùng';
-
-        emitAdminNotification({
-          type: 'post_created',
-          title: 'Bài viết mới được đăng',
-          message: `${authorName} vừa đăng một bài viết trạng thái: "${(post.content || '').slice(0, 60)}"`,
-          actor: {
-            id: userId,
-            name: authorName,
-            avatar: authorUser?.avatar || null,
-          },
-          targetId: String(post._id),
-          targetType: 'Post',
-          link: 'posts',
-        });
-
-        emitToAdmin('admin:post_created', {
-          post: {
-            id: String(post._id),
-            author: authorName,
-            username: authorUser?.username || '',
-            content: post.content || '',
-            images: [],
-            createdAt: post.createdAt,
-            likes: 0,
-            comments: 0,
-            interactions: 0,
-            isDeleted: false,
-          },
-        });
-      } catch (adminEmitErr) {
-        console.error('Realtime emit status post_created error:', adminEmitErr);
-      }
+      await emitAdminPostEvent({ userId, post, isImagePost: false });
 
       return {
         success: true,
@@ -863,7 +900,19 @@ class PostService {
             message: 'Bài viết trạng thái cần có nội dung',
           };
         }
+
+        const moderation = await AIService.moderateContent({ text: content });
+        if (moderation && moderation.decision === 'REJECTED') {
+          return {
+            success: false,
+            statusCode: HTTP_STATUS.BAD_REQUEST,
+            message: moderation.userFriendlyMessage || 'Nội dung chứa từ ngữ hoặc thông tin không phù hợp với tiêu chuẩn cộng đồng.',
+            error: moderation.reasons?.join('; ') || 'Vi phạm tiêu chuẩn cộng đồng Zivo',
+          };
+        }
+
         post.content = content;
+        post.aiModeration = buildAiModerationRecord(moderation);
       }
 
       if (hasVisibility) {
@@ -891,6 +940,10 @@ class PostService {
       }
 
       await post.save();
+
+      if (hasContent && post.aiModeration?.decision === 'FLAGGED_FOR_REVIEW') {
+        await emitAdminPostEvent({ userId, post, isUpdate: true });
+      }
 
       return {
         success: true,
@@ -1124,10 +1177,12 @@ class PostService {
         }
       }
 
+      const aiModeration = buildAiModerationRecord(moderation);
       post.comments.push({
         user: userId,
         content,
         replyTo: replyTo || null,
+        aiModeration,
       });
       await post.save();
       await post.populate(COMMENT_USER_POPULATE);
@@ -1155,6 +1210,32 @@ class PostService {
       try {
         const commentAuthor = newComment?.user;
         const commentAuthorName = commentAuthor?.fullName || `${commentAuthor?.firstName || ''} ${commentAuthor?.lastName || ''}`.trim() || commentAuthor?.username || 'Người dùng';
+        const commentAiModeration = newComment?.aiModeration || aiModeration;
+
+        if (commentAiModeration?.decision === 'FLAGGED_FOR_REVIEW') {
+          const scorePercent = Math.round((commentAiModeration.safetyScore ?? 0) * 100);
+          const reasonText = commentAiModeration.reasons?.[0] || 'Bình luận có dấu hiệu nhạy cảm cần xem xét.';
+          emitAdminNotification({
+            type: 'comment_flagged',
+            title: 'AI gắn cờ cảnh báo bình luận',
+            message: `${commentAuthorName} vừa bình luận bị AI gắn cờ (${scorePercent}%): "${(newComment.content || '').slice(0, 60)}" — ${reasonText}`,
+            actor: {
+              id: userId,
+              name: commentAuthorName,
+              avatar: commentAuthor?.avatar || null,
+            },
+            targetId: String(newComment._id),
+            targetType: 'Comment',
+            link: 'comments',
+            metadata: {
+              postId: String(post._id),
+              safetyScore: commentAiModeration.safetyScore,
+              violationCategories: commentAiModeration.violationCategories,
+              reasons: commentAiModeration.reasons,
+            },
+          });
+        }
+
         emitToAdmin('admin:comment_created', {
           comment: {
             id: String(newComment._id),
@@ -1165,6 +1246,7 @@ class PostService {
             avatar: commentAuthor?.avatar || null,
             content: newComment.content || '--',
             createdAt: newComment.createdAt || new Date(),
+            aiModeration: commentAiModeration,
           },
         });
       } catch (adminCommentErr) {
@@ -1356,10 +1438,15 @@ class PostService {
       const page = Math.max(Number(query.page) || 1, 1);
       const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 100);
       const search = String(query.search || '').trim();
+      const filterFlagged = String(query.filterFlagged || 'false').toLowerCase() === 'true';
 
       const filter = {
         isDeleted: { $ne: true },
       };
+
+      if (filterFlagged) {
+        filter['aiModeration.decision'] = 'FLAGGED_FOR_REVIEW';
+      }
 
       if (search) {
         filter.$or = [
@@ -1445,15 +1532,20 @@ class PostService {
       // Notify post author
       await NotificationService.createNotification({
         recipient: post.author,
+        actor: moderatorId,
         type: 'post_deleted',
-        title: 'Bài viết bị xóa',
-        description: `Bài viết của bạn đã bị xóa. Lý do: ${reason}`,
-        relatedPost: postId,
+        post: post._id,
+        message: `Bài viết của bạn đã bị xóa bởi quản trị viên. Lý do: ${reason}`,
+        metadata: {
+          reason,
+          postId: String(post._id),
+        },
       });
 
       emitStatsUpdate('post:deleted', {
         postId: postId,
         reason: 'moderator_deleted',
+        wasFlagged: post.aiModeration?.decision === 'FLAGGED_FOR_REVIEW',
       });
 
       emitToAdmin('admin:post_deleted', {
@@ -1481,6 +1573,70 @@ class PostService {
     }
   }
 
+  // Approve AI-flagged post by moderator/admin
+  static async approveFlaggedPostByModerator(postId, moderatorId) {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(postId) || !mongoose.Types.ObjectId.isValid(moderatorId)) {
+        return {
+          success: false,
+          statusCode: HTTP_STATUS.BAD_REQUEST,
+          message: 'ID bài viết hoặc moderator không hợp lệ',
+        };
+      }
+
+      const post = await Post.findOne({ _id: postId, isDeleted: { $ne: true } });
+
+      if (!post) {
+        return {
+          success: false,
+          statusCode: HTTP_STATUS.NOT_FOUND,
+          message: 'Bài viết không tồn tại hoặc đã bị xóa',
+        };
+      }
+
+      const previousDecision = post.aiModeration?.decision || 'APPROVED';
+      const updatedAiModeration = {
+        ...(post.aiModeration?.toObject ? post.aiModeration.toObject() : post.aiModeration || {}),
+        decision: 'APPROVED',
+        reviewedByModerator: true,
+        reviewedAt: new Date(),
+        reviewedBy: moderatorId,
+      };
+
+      post.aiModeration = updatedAiModeration;
+      await post.save();
+
+      if (previousDecision === 'FLAGGED_FOR_REVIEW') {
+        emitStatsUpdate('post:approved', {
+          postId: String(post._id),
+        });
+      }
+
+      emitToAdmin('admin:post_approved', {
+        postId: String(post._id),
+        aiModeration: post.aiModeration,
+      });
+
+      return {
+        success: true,
+        statusCode: HTTP_STATUS.OK,
+        message: 'Đã xác nhận bài viết an toàn và gỡ cờ cảnh báo AI',
+        data: {
+          postId: post._id,
+          aiModeration: post.aiModeration,
+        },
+      };
+    } catch (error) {
+      console.error('Approve flagged post by moderator error:', error);
+      return {
+        success: false,
+        statusCode: HTTP_STATUS.INTERNAL_SERVER_ERROR,
+        message: MESSAGES.INTERNAL_SERVER_ERROR,
+        error: error.message,
+      };
+    }
+  }
+
   // Get all posts for management (admin/moderator)
   static async getAllPostsForManagement(query = {}) {
     try {
@@ -1489,10 +1645,19 @@ class PostService {
       const search = String(query.search || '').trim();
       const sortBy = String(query.sortBy || 'createdAt').toLowerCase();
       const filterDeleted = String(query.filterDeleted || 'false').toLowerCase() === 'true';
+      const filterFlagged = String(query.filterFlagged || 'false').toLowerCase() === 'true';
+      const filterFlaggedComments = String(query.filterFlaggedComments || 'false').toLowerCase() === 'true';
 
       const matchStage = {
         isDeleted: filterDeleted ? true : { $ne: true },
       };
+
+      if (filterFlagged) {
+        matchStage['aiModeration.decision'] = 'FLAGGED_FOR_REVIEW';
+      }
+      if (filterFlaggedComments) {
+        matchStage['comments.aiModeration.decision'] = 'FLAGGED_FOR_REVIEW';
+      }
 
       const basePipeline = [
         {
@@ -1519,6 +1684,9 @@ class PostService {
                 { $size: { $ifNull: ['$comments', []] } },
               ],
             },
+            isAiFlagged: {
+              $cond: [{ $eq: ['$aiModeration.decision', 'FLAGGED_FOR_REVIEW'] }, 1, 0],
+            },
           },
         },
         {
@@ -1540,13 +1708,15 @@ class PostService {
       }
 
       const sortStage =
-        sortBy === 'likes'
-          ? { likesCount: -1, createdAt: -1 }
-          : sortBy === 'comments'
-            ? { commentsCount: -1, createdAt: -1 }
-            : sortBy === 'interactions'
-              ? { interactionsTotal: -1, createdAt: -1 }
-              : { [sortBy]: -1, createdAt: -1 };
+        sortBy === 'flagged'
+          ? { isAiFlagged: -1, createdAt: -1 }
+          : sortBy === 'likes'
+            ? { likesCount: -1, createdAt: -1 }
+            : sortBy === 'comments'
+              ? { commentsCount: -1, createdAt: -1 }
+              : sortBy === 'interactions'
+                ? { interactionsTotal: -1, createdAt: -1 }
+                : { [sortBy]: -1, createdAt: -1 };
 
       const totalResult = await Post.aggregate([...basePipeline, { $count: 'total' }]);
       const totalCount = totalResult[0]?.total || 0;
@@ -1583,6 +1753,7 @@ class PostService {
             deletedAt: 1,
             deletedBy: 1,
             deletionReason: 1,
+            aiModeration: 1,
             createdAt: 1,
             updatedAt: 1,
           },
@@ -1647,12 +1818,18 @@ class PostService {
       await post.save();
 
       // Notify comment author
+      const deleteCommentReason = String(payload.reason || 'Vi phạm chính sách cộng đồng').trim();
       await NotificationService.createNotification({
         recipient: deletedComment.user,
+        actor: moderatorId,
         type: 'comment_deleted',
-        title: 'Bình luận bị xóa',
-        description: `Bình luận của bạn đã bị xóa. Lý do: ${String(payload.reason || 'Vi phạm chính sách cộng đồng').trim()}`,
-        relatedPost: postId,
+        post: post._id,
+        message: `Bình luận của bạn đã bị xóa bởi quản trị viên. Lý do: ${deleteCommentReason}`,
+        metadata: {
+          reason: deleteCommentReason,
+          postId: String(post._id),
+          commentId: String(commentId),
+        },
       });
 
       emitToPostRoom(post._id, 'post:comment-deleted', {
@@ -1691,6 +1868,80 @@ class PostService {
     }
   }
 
+  // Approve AI-flagged comment by moderator/admin
+  static async approveFlaggedCommentByModerator(postId, commentId, moderatorId) {
+    try {
+      if (
+        !mongoose.Types.ObjectId.isValid(postId) ||
+        !mongoose.Types.ObjectId.isValid(commentId) ||
+        !mongoose.Types.ObjectId.isValid(moderatorId)
+      ) {
+        return {
+          success: false,
+          statusCode: HTTP_STATUS.BAD_REQUEST,
+          message: 'ID bài viết, bình luận hoặc moderator không hợp lệ',
+        };
+      }
+
+      const post = await Post.findOne({ _id: postId, isDeleted: { $ne: true } });
+      if (!post) {
+        return {
+          success: false,
+          statusCode: HTTP_STATUS.NOT_FOUND,
+          message: 'Bài viết không tồn tại hoặc đã bị xóa',
+        };
+      }
+
+      const comment = post.comments.find((c) => c._id.toString() === String(commentId));
+      if (!comment) {
+        return {
+          success: false,
+          statusCode: HTTP_STATUS.NOT_FOUND,
+          message: 'Bình luận không tồn tại',
+        };
+      }
+
+      const existingModeration = comment.aiModeration?.toObject
+        ? comment.aiModeration.toObject()
+        : (comment.aiModeration || {});
+
+      comment.aiModeration = {
+        ...existingModeration,
+        decision: 'APPROVED',
+        reviewedByModerator: true,
+        reviewedAt: new Date(),
+        reviewedBy: moderatorId,
+      };
+
+      await post.save();
+
+      emitToAdmin('admin:comment_approved', {
+        postId: String(post._id),
+        commentId: String(comment._id),
+        aiModeration: comment.aiModeration,
+      });
+
+      return {
+        success: true,
+        statusCode: HTTP_STATUS.OK,
+        message: 'Đã xác nhận bình luận an toàn và gỡ cờ cảnh báo AI',
+        data: {
+          postId: post._id,
+          commentId: comment._id,
+          aiModeration: comment.aiModeration,
+        },
+      };
+    } catch (error) {
+      console.error('Approve flagged comment by moderator error:', error);
+      return {
+        success: false,
+        statusCode: HTTP_STATUS.INTERNAL_SERVER_ERROR,
+        message: MESSAGES.INTERNAL_SERVER_ERROR,
+        error: error.message,
+      };
+    }
+  }
+
   // Get post overview (combined dashboard data)
   static async getPostOverview(query = {}) {
     try {
@@ -1715,6 +1966,11 @@ class PostService {
               totalPosts: { $sum: 1 },
               totalLikes: { $sum: '$likesCount' },
               totalComments: { $sum: '$commentsCount' },
+              flaggedPosts: {
+                $sum: {
+                  $cond: [{ $eq: ['$aiModeration.decision', 'FLAGGED_FOR_REVIEW'] }, 1, 0],
+                },
+              },
             },
           },
         ]),
@@ -1778,7 +2034,7 @@ class PostService {
         ]),
       ]);
 
-      const summaryDoc = summary[0] || { totalPosts: 0, totalLikes: 0, totalComments: 0 };
+      const summaryDoc = summary[0] || { totalPosts: 0, totalLikes: 0, totalComments: 0, flaggedPosts: 0 };
 
       return {
         success: true,

@@ -44,6 +44,27 @@ const MEMBER_POPULATE = {
   select: 'username firstName lastName avatar isOnline',
 };
 
+const getApprovedMembership = async (groupId, userId) => {
+  if (!groupId || !userId) return null;
+  const existing = await GroupMember.findOne({ group: groupId, user: userId, status: 'approved' });
+  if (existing) return existing;
+
+  const isCreator = await Group.exists({ _id: groupId, creator: userId, isDeleted: { $ne: true } });
+  if (!isCreator) return null;
+
+  return GroupMember.findOneAndUpdate(
+    { group: groupId, user: userId },
+    {
+      $setOnInsert: {
+        role: 'admin',
+        status: 'approved',
+        joinedAt: new Date(),
+      },
+    },
+    { upsert: true, new: true }
+  );
+};
+
 // ═══════════════════════════════════════════════
 //  GROUP CRUD
 // ═══════════════════════════════════════════════
@@ -300,6 +321,9 @@ class GroupService {
 
     // Kiểm tra đã tham gia hay chưa
     const existing = await GroupMember.findOne({ group: groupId, user: userId });
+    let finalStatus = group.privacy === 'private' ? 'pending' : 'approved';
+    let finalRole = 'member';
+
     if (existing) {
       if (existing.status === 'approved') {
         return { success: false, statusCode: HTTP_STATUS.CONFLICT, message: 'Bạn đã là thành viên của nhóm này' };
@@ -311,23 +335,23 @@ class GroupService {
         return { success: false, statusCode: HTTP_STATUS.FORBIDDEN, message: 'Bạn đã bị cấm khỏi nhóm này' };
       }
       // Rejected → cho phép gửi lại
+      finalRole = existing.role || 'member';
       await GroupMember.findByIdAndUpdate(existing._id, {
-        status: group.privacy === 'private' ? 'pending' : 'approved',
+        status: finalStatus,
         requestedAt: new Date(),
-        joinedAt: group.privacy === 'public' ? new Date() : null,
+        joinedAt: finalStatus === 'approved' ? new Date() : null,
       });
     } else {
-      const status = group.privacy === 'private' ? 'pending' : 'approved';
       await GroupMember.create({
         group: groupId,
         user: userId,
         role: 'member',
-        status,
+        status: finalStatus,
         requestedAt: new Date(),
-        joinedAt: status === 'approved' ? new Date() : null,
+        joinedAt: finalStatus === 'approved' ? new Date() : null,
       });
 
-      if (status === 'approved') {
+      if (finalStatus === 'approved') {
         await Group.findByIdAndUpdate(groupId, { $inc: { memberCount: 1 } });
         emitToGroupRoom(groupId, 'group:member-joined', { groupId, userId });
       }
@@ -353,7 +377,19 @@ class GroupService {
       ? 'Yêu cầu tham gia nhóm đã được gửi, chờ admin duyệt'
       : 'Tham gia nhóm thành công';
 
-    return { success: true, statusCode: HTTP_STATUS.OK, message };
+    return {
+      success: true,
+      statusCode: HTTP_STATUS.OK,
+      message,
+      data: {
+        membership: {
+          group: groupId,
+          user: userId,
+          role: finalRole,
+          status: finalStatus,
+        },
+      },
+    };
   }
 
   // ── Rời nhóm ──
@@ -400,7 +436,7 @@ class GroupService {
 
   // ── Danh sách chờ duyệt ──
   static async getPendingMembers(groupId, adminId) {
-    const membership = await GroupMember.findOne({ group: groupId, user: adminId, status: 'approved' });
+    const membership = await getApprovedMembership(groupId, adminId);
     if (!isGroupAdmin(membership)) {
       return { success: false, statusCode: HTTP_STATUS.FORBIDDEN, message: 'Chỉ admin/moderator mới xem được danh sách chờ duyệt' };
     }
@@ -558,7 +594,7 @@ class GroupService {
 
   // ── Đăng bài trong nhóm ──
   static async createGroupPost(groupId, authorId, body, files) {
-    const membership = await GroupMember.findOne({ group: groupId, user: authorId, status: 'approved' });
+    const membership = await getApprovedMembership(groupId, authorId);
     if (!membership) {
       return { success: false, statusCode: HTTP_STATUS.FORBIDDEN, message: 'Bạn phải là thành viên nhóm để đăng bài' };
     }
@@ -612,7 +648,7 @@ class GroupService {
 
   // ── Lấy bài viết nhóm ──
   static async getGroupPosts(groupId, requesterId, query = {}) {
-    const membership = await GroupMember.findOne({ group: groupId, user: requesterId, status: 'approved' });
+    const membership = await getApprovedMembership(groupId, requesterId);
     if (!membership) {
       // Public group: cho xem feed không cần là thành viên
       const group = await Group.findOne({ _id: groupId, isDeleted: { $ne: true } });
@@ -821,7 +857,7 @@ class GroupService {
   // ══════════════════════════════════════════════
 
   static async getGroupMessages(groupId, requesterId, query = {}) {
-    const membership = await GroupMember.findOne({ group: groupId, user: requesterId, status: 'approved' });
+    const membership = await getApprovedMembership(groupId, requesterId);
     if (!membership) {
       return { success: false, statusCode: HTTP_STATUS.FORBIDDEN, message: 'Bạn phải là thành viên nhóm' };
     }
@@ -847,7 +883,7 @@ class GroupService {
   }
 
   static async sendGroupMessage(groupId, senderId, body) {
-    const membership = await GroupMember.findOne({ group: groupId, user: senderId, status: 'approved' });
+    const membership = await getApprovedMembership(groupId, senderId);
     if (!membership) {
       return { success: false, statusCode: HTTP_STATUS.FORBIDDEN, message: 'Bạn phải là thành viên nhóm' };
     }
@@ -922,7 +958,7 @@ class GroupService {
   }
 
   static async getGroupPolls(groupId, requesterId) {
-    const membership = await GroupMember.findOne({ group: groupId, user: requesterId, status: 'approved' });
+    const membership = await getApprovedMembership(groupId, requesterId);
     if (!membership) {
       const group = await Group.findOne({ _id: groupId, privacy: 'public', isDeleted: { $ne: true } });
       if (!group) return { success: false, statusCode: HTTP_STATUS.FORBIDDEN, message: 'Bạn phải là thành viên nhóm' };
@@ -1047,7 +1083,7 @@ class GroupService {
   }
 
   static async getGroupEvents(groupId, requesterId) {
-    const membership = await GroupMember.findOne({ group: groupId, user: requesterId, status: 'approved' });
+    const membership = await getApprovedMembership(groupId, requesterId);
     if (!membership) {
       const group = await Group.findOne({ _id: groupId, privacy: 'public', isDeleted: { $ne: true } });
       if (!group) return { success: false, statusCode: HTTP_STATUS.FORBIDDEN, message: 'Bạn phải là thành viên nhóm' };

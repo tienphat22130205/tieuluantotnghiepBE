@@ -19,8 +19,9 @@ class NotificationService {
   static async createNotification(payload = {}) {
     const recipient = payload.recipient?.toString();
     const actor = payload.actor?.toString();
+    const isModerationAlert = payload.type === 'post_deleted' || payload.type === 'comment_deleted';
 
-    if (!recipient || !actor || recipient === actor) {
+    if (!recipient || !actor || (!isModerationAlert && recipient === actor)) {
       return null;
     }
 
@@ -28,12 +29,14 @@ class NotificationService {
       recipient,
       actor,
       type: payload.type,
-      post: payload.post || null,
+      post: payload.post || payload.relatedPost || null,
       postModel: payload.postModel || 'Post',
       friendRequest: payload.friendRequest || null,
-      message: payload.message || '',
+      message: payload.message || payload.description || '',
       metadata: payload.metadata || {},
     });
+
+    await notification.populate('actor', 'username firstName lastName avatar');
 
     emitToUser(recipient, 'notification:new', {
       notification,

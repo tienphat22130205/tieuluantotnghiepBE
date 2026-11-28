@@ -238,6 +238,25 @@ class PostController {
     }
   }
 
+  // Approve AI-flagged post by moderator/admin
+  static async approveFlaggedPostByModerator(req, res) {
+    try {
+      const result = await PostService.approveFlaggedPostByModerator(
+        req.params.postId,
+        req.user.id
+      );
+
+      if (result.success) {
+        return sendSuccess(res, result.statusCode, result.message, result.data);
+      }
+
+      return sendError(res, result.statusCode, result.message, result.error);
+    } catch (error) {
+      console.error('Approve flagged post by moderator controller error:', error);
+      return sendError(res, 500, 'Lỗi máy chủ nội bộ', error.message);
+    }
+  }
+
   // Get all posts for management
   static async getAllPostsForManagement(req, res) {
     try {
@@ -271,6 +290,26 @@ class PostController {
       return sendError(res, result.statusCode, result.message, result.error);
     } catch (error) {
       console.error('Delete comment by moderator controller error:', error);
+      return sendError(res, 500, 'Lỗi máy chủ nội bộ', error.message);
+    }
+  }
+
+  // Approve AI-flagged comment by moderator/admin
+  static async approveFlaggedCommentByModerator(req, res) {
+    try {
+      const result = await PostService.approveFlaggedCommentByModerator(
+        req.params.postId,
+        req.params.commentId,
+        req.user.id
+      );
+
+      if (result.success) {
+        return sendSuccess(res, result.statusCode, result.message, result.data);
+      }
+
+      return sendError(res, result.statusCode, result.message, result.error);
+    } catch (error) {
+      console.error('Approve flagged comment by moderator controller error:', error);
       return sendError(res, 500, 'Lỗi máy chủ nội bộ', error.message);
     }
   }

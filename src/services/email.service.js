@@ -4,6 +4,8 @@ const axios = require('axios');
 class EmailService {
   constructor() {
     this.isResendActive = !!process.env.RESEND_API_KEY;
+    const emailUser = String(process.env.EMAIL_USER || '').trim();
+    const emailPass = String(process.env.EMAIL_PASSWORD || '').replace(/\s+/g, '');
 
     if (this.isResendActive) {
       console.log('EmailService: Resend HTTP API configured as the primary email provider.');
@@ -12,9 +14,9 @@ class EmailService {
       this.transporter = nodemailer.createTransport({
         service: 'gmail',
         auth: {
-          user: process.env.EMAIL_USER,      // Gmail address
-          pass: process.env.EMAIL_PASSWORD   // App-specific password
-        }
+          user: emailUser,      // Gmail address
+          pass: emailPass,      // App-specific password (16 chars without spaces)
+        },
       });
     }
   }
@@ -57,6 +59,38 @@ class EmailService {
     }
   }
 
+  async sendEmailViaSmtp(to, subject, html) {
+    const emailUser = String(process.env.EMAIL_USER || '').trim();
+    const emailPass = String(process.env.EMAIL_PASSWORD || '').replace(/\s+/g, '');
+    if (!emailUser || !emailPass) {
+      return {
+        success: false,
+        error: 'Chưa cấu hình EMAIL_USER hoặc EMAIL_PASSWORD trong backend/.env',
+      };
+    }
+
+    try {
+      const info = await this.transporter.sendMail({
+        from: `"Social Network" <${emailUser}>`,
+        to,
+        subject,
+        html,
+      });
+      console.log('Email sent via SMTP:', info.response);
+      return { success: true, message: 'Email sent successfully' };
+    } catch (error) {
+      console.error('Email sending SMTP error:', error);
+      return { success: false, error: error.message };
+    }
+  }
+
+  async sendEmail(to, subject, html) {
+    if (process.env.RESEND_API_KEY) {
+      return this.sendEmailViaResend(to, subject, html);
+    }
+    return this.sendEmailViaSmtp(to, subject, html);
+  }
+
   async sendVerificationEmail(email, verificationLink) {
     const htmlContent = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -85,26 +119,7 @@ class EmailService {
       </div>
     `;
 
-    if (process.env.RESEND_API_KEY) {
-      return this.sendEmailViaResend(email, '[Social Network] Xác thực Email của Bạn', htmlContent);
-    }
-
-    try {
-      const mailOptions = {
-        from: `"Social Network" <${process.env.EMAIL_USER}>`,
-        to: email,
-        subject: '[Social Network] Xác thực Email của Bạn',
-        html: htmlContent
-      };
-
-      const info = await this.transporter.sendMail(mailOptions);
-      console.log('Email sent via SMTP:', info.response);
-
-      return { success: true, message: 'Email sent successfully' };
-    } catch (error) {
-      console.error('Email sending SMTP error:', error);
-      return { success: false, error: error.message };
-    }
+    return this.sendEmail(email, '[Social Network] Xác thực Email của Bạn', htmlContent);
   }
 
   async sendResetPasswordEmail(email, resetLink) {
@@ -120,6 +135,10 @@ class EmailService {
             Đặt lại Mật khẩu
           </a>
         </div>
+        <p style="color: #999; font-size: 14px;">
+          Hoặc sao chép link này vào trình duyệt:<br>
+          ${resetLink}
+        </p>
         <p style="color: #999; font-size: 12px;">
           ⏰ Link này sẽ hết hạn trong 1 giờ<br>
           Nếu bạn không yêu cầu, vui lòng bỏ qua email này.
@@ -127,24 +146,7 @@ class EmailService {
       </div>
     `;
 
-    if (process.env.RESEND_API_KEY) {
-      return this.sendEmailViaResend(email, '[Social Network] Đặt lại Mật khẩu', htmlContent);
-    }
-
-    try {
-      const mailOptions = {
-        from: `"Social Network" <${process.env.EMAIL_USER}>`,
-        to: email,
-        subject: '[Social Network] Đặt lại Mật khẩu',
-        html: htmlContent
-      };
-
-      await this.transporter.sendMail(mailOptions);
-      return { success: true, message: 'Reset email sent successfully' };
-    } catch (error) {
-      console.error('Email sending SMTP error:', error);
-      return { success: false, error: error.message };
-    }
+    return this.sendEmail(email, '[Social Network] Đặt lại Mật khẩu', htmlContent);
   }
 }
 

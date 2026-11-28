@@ -9,6 +9,7 @@ const errorHandler = require('./middlewares/errorHandler');
 const seedDefaultAdmin = require('./modules/auth/seed-admin');
 const { startRetentionCleanupJob } = require('./services/retention-cleanup.service');
 const { initSocketServer } = require('./realtime/socket');
+const AIService = require('./modules/ai/ai.service');
 
 const app = express();
 const server = http.createServer(app);
@@ -58,6 +59,7 @@ const startServer = async () => {
   server.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV}`);
+    AIService.warmUpAIService().catch(() => {});
   });
 };
 

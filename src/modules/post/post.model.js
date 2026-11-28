@@ -1,5 +1,49 @@
 const mongoose = require('mongoose');
 
+const aiModerationFields = {
+  decision: {
+    type: String,
+    enum: ['APPROVED', 'FLAGGED_FOR_REVIEW', 'REJECTED'],
+    default: 'APPROVED',
+    index: true,
+  },
+  safetyScore: {
+    type: Number,
+    default: 1.0,
+  },
+  violationCategories: [
+    {
+      type: String,
+      trim: true,
+    },
+  ],
+  toxicKeywordsFound: [
+    {
+      type: String,
+      trim: true,
+    },
+  ],
+  reasons: [
+    {
+      type: String,
+      trim: true,
+    },
+  ],
+  reviewedByModerator: {
+    type: Boolean,
+    default: false,
+  },
+  reviewedAt: {
+    type: Date,
+    default: null,
+  },
+  reviewedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
+};
+
 const postSchema = new mongoose.Schema(
   {
     author: {
@@ -110,6 +154,7 @@ const postSchema = new mongoose.Schema(
           type: Date,
           default: Date.now,
         },
+        aiModeration: aiModerationFields,
       },
     ],
     isDeleted: {
@@ -132,6 +177,7 @@ const postSchema = new mongoose.Schema(
       trim: true,
       maxlength: [500, 'Lý do xóa không được vượt quá 500 ký tự'],
     },
+    aiModeration: aiModerationFields,
   },
   {
     timestamps: true,

@@ -23,12 +23,14 @@ router.get('/:postId/bookmark', authenticate, PostController.checkIsPostBookmark
 router.get('/:postId/comments', authenticate, PostController.getComments);
 router.post('/:postId/comments', authenticate, PostController.addComment);
 // Moderator routes for content moderation (specific routes before generic ones)
+router.patch('/:postId/comments/:commentId/moderator/approve', authenticate, authorize(ROLES.MODERATOR, ROLES.ADMIN), PostController.approveFlaggedCommentByModerator);
 router.delete('/:postId/comments/:commentId/moderator', authenticate, authorize(ROLES.MODERATOR, ROLES.ADMIN), PostController.deleteCommentByModerator);
 router.delete('/:postId/comments/:commentId', authenticate, PostController.deleteComment);
 router.post('/:postId/share', authenticate, PostController.sharePost);
 
 // More moderator routes
 router.get('/moderation/recent', authenticate, authorize(ROLES.MODERATOR, ROLES.ADMIN), PostController.getRecentPostsForModeration);
+router.patch('/:postId/moderator/approve', authenticate, authorize(ROLES.MODERATOR, ROLES.ADMIN), PostController.approveFlaggedPostByModerator);
 router.delete('/:postId/moderator', authenticate, authorize(ROLES.MODERATOR, ROLES.ADMIN), PostController.deletePostByModerator);
 
 // Admin & Moderator routes for post management and statistics

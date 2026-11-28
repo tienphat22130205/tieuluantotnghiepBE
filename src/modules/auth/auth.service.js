@@ -962,6 +962,9 @@ class AuthService {
       }
 
       return {
+        success: true,
+        statusCode: HTTP_STATUS.OK,
+        message: 'Khóa tài khoản thành công',
         data: {
           id: user._id,
           isBanned: user.isBanned,
@@ -1362,6 +1365,16 @@ class AuthService {
           adminNote,
           unbanResult,
         });
+        if (unbanResult) {
+          emitToAdmin('admin:user_updated', {
+            userId: String(unbanResult.userId),
+            status: 'active',
+            isBanned: false,
+            banReason: '',
+            banUntil: null,
+          });
+          emitStatsUpdate('user:unbanned');
+        }
         emitStatsUpdate('unban_request:reviewed');
       } catch (err) {
         console.error('Realtime emit unban_reviewed error:', err);
@@ -1580,15 +1593,20 @@ class AuthService {
       const clientUrl = (clientOrigin || process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
       const resetLink = `${clientUrl}/reset-password?token=${resetToken}&email=${encodeURIComponent(user.email)}`;
 
-      emailService.sendResetPasswordEmail(user.email, resetLink)
-        .then((res) => {
-          if (!res.success) {
-            console.warn('Failed to send reset password email:', res.error);
-          }
-        })
-        .catch((err) => {
-          console.error('Send reset password email error:', err);
-        });
+      if (process.env.NODE_ENV !== 'production') {
+        console.log(`[DEV] Reset password link for ${user.email}: ${resetLink}`);
+      }
+
+      const mailResult = await emailService.sendResetPasswordEmail(user.email, resetLink);
+      if (!mailResult?.success) {
+        console.warn('Failed to send reset password email:', mailResult?.error);
+        return {
+          success: false,
+          statusCode: HTTP_STATUS.SERVICE_UNAVAILABLE,
+          message: 'Không thể gửi email đặt lại mật khẩu. Vui lòng kiểm tra cấu hình email máy chủ hoặc thử lại sau.',
+          error: mailResult?.error || 'Email delivery failed',
+        };
+      }
 
       return {
         success: true,

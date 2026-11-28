@@ -5,6 +5,7 @@ const { uploadPostImagesMemory } = require('../../middlewares/upload');
 
 const router = express.Router();
 
+router.get('/warmup', AIController.warmUp);
 router.get('/detect-location', authenticate, AIController.detectLocation);
 
 router.post(

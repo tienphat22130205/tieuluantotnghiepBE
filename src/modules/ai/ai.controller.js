@@ -2,6 +2,11 @@ const AIService = require('./ai.service');
 const { sendSuccess, sendError } = require('../../utils/response');
 
 class AIController {
+  static warmUp(req, res) {
+    AIService.warmUpAIService().catch(() => {});
+    return sendSuccess(res, 200, 'AI warmup triggered', { triggered: true });
+  }
+
   static async detectLocation(req, res) {
     try {
       const result = await AIService.detectLocationByIp(req);
